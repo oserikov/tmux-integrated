@@ -6,9 +6,10 @@
 *   handleInput() → forwards key data through tmux control commands.
  *   setDimensions() → updates the control client window size for the tmux
  *                     window shown in this VS Code terminal.
- *   close()       → kills the tmux window only when the user closed the tab;
- *                   a window/workspace teardown leaves it alive for later
- *                   re-adoption (see resolveWindowFate).
+ *   close()       → when the user closed the tab, asks whether to kill the
+ *                   tmux window or keep it running; a window/workspace
+ *                   teardown leaves it alive for later re-adoption
+ *                   (see resolveWindowFate).
  */
 
 import * as vscode from 'vscode';
@@ -144,6 +145,10 @@ function findEscSequenceLength(data: string, start: number): number {
  * never delivers the second message produces a log line instead of silence.
  */
 const EXIT_REASON_GRACE_MS = 2_000;
+
+/** Buttons of the dialog shown when the user closes a tmux tab. */
+export const KILL_WINDOW = 'Kill Window';
+export const KEEP_RUNNING = 'Keep Running';
 
 function describeTerminalExitReason(reason: vscode.TerminalExitReason | undefined): string {
     switch (reason) {
@@ -759,8 +764,37 @@ export class TmuxTerminal implements vscode.Pseudoterminal {
             return;
         }
 
-        this.log(`close(): killing tmux window ${windowId} — exit reason ${reason}`);
-        this.client.sendCommand(`kill-window -t ${windowId}`).catch(() => {});
+        this.log(`close(): asking whether to kill tmux window ${windowId} — exit reason ${reason}`);
+        void this.askToKillWindow(windowId);
+    }
+
+    /**
+     * A deliberate tab close asks before killing, because the tmux window may
+     * hold a long-running job. Only an explicit Kill Window kills it; Keep
+     * Running, Cancel or Esc leave it running for "tmux: Attach to tmux Window".
+     */
+    private async askToKillWindow(windowId: string): Promise<void> {
+        const name = await this.client.getWindowName(windowId).catch(() => '');
+        const choice = await vscode.window.showWarningMessage(
+            `Kill tmux window ${name ? `"${name}"` : windowId}?`,
+            {
+                modal: true,
+                detail: `${KILL_WINDOW} ends everything running in it. ${KEEP_RUNNING} closes only ` +
+                    'the tab; reopen it with "tmux: Attach to tmux Window".',
+            },
+            KILL_WINDOW,
+            KEEP_RUNNING,
+        );
+        if (choice !== KILL_WINDOW) {
+            this.log(`close(): keeping tmux window ${windowId} alive — user chose ${choice ?? 'Cancel'}`);
+            return;
+        }
+        if (this.isDeactivating() || !this.client.isConnected()) {
+            this.log(`close(): not killing tmux window ${windowId} — extension shut down while asking`);
+            return;
+        }
+        this.log(`close(): killing tmux window ${windowId} — user chose ${KILL_WINDOW}`);
+        await this.client.sendCommand(`kill-window -t ${windowId}`).catch(() => {});
     }
 
     // -----------------------------------------------------------------------

@@ -44,7 +44,17 @@ const TerminalExitReason = {
   Extension: 4,
 };
 
-const vscodeMock = { Disposable, EventEmitter: VscodeEventEmitter, TerminalExitReason };
+// The kill-or-keep dialog: each test sets the button the user "clicks"
+// (undefined = Cancel / Esc) and can inspect the questions asked.
+const dialog = { answer: undefined, asked: [] };
+const window = {
+  async showWarningMessage(message, options, ...buttons) {
+    dialog.asked.push({ message, options, buttons });
+    return dialog.answer;
+  },
+};
+
+const vscodeMock = { Disposable, EventEmitter: VscodeEventEmitter, TerminalExitReason, window };
 const originalLoad = Module._load;
 Module._load = function loadMockedModule(request, parent, isMain) {
   if (request === 'vscode') {
@@ -52,7 +62,7 @@ Module._load = function loadMockedModule(request, parent, isMain) {
   }
   return originalLoad(request, parent, isMain);
 };
-const { TmuxTerminal } = require('../out/tmuxTerminalProvider.js');
+const { TmuxTerminal, KILL_WINDOW, KEEP_RUNNING } = require('../out/tmuxTerminalProvider.js');
 Module._load = originalLoad;
 
 class FakeTmuxClient extends events.EventEmitter {
@@ -119,29 +129,87 @@ async function openTerminal(client, { isDeactivating = () => false } = {}) {
   );
   await pty.open(undefined);
   client.commands.length = 0;
+  dialog.answer = undefined;
+  dialog.asked.length = 0;
   return pty;
 }
 
 const killedWindows = (client) => client.commands.filter((c) => c.startsWith('kill-window'));
 
-test('user closing the tab kills the tmux window', async () => {
+// Let the async dialog round-trip (name lookup → answer → kill) finish.
+async function settle() {
+  for (let i = 0; i < 5; i++) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+test('user closing the tab asks, and Kill Window kills the tmux window', async () => {
   const client = new FakeTmuxClient();
   const pty = await openTerminal(client);
+  dialog.answer = KILL_WINDOW;
 
   pty.close();
   pty.noteTerminalExitReason(TerminalExitReason.User);
+  await settle();
 
+  assert.equal(dialog.asked.length, 1);
+  assert.equal(dialog.asked[0].message, 'Kill tmux window "tmux:5"?');
+  assert.equal(dialog.asked[0].options.modal, true);
+  assert.deepEqual(dialog.asked[0].buttons, [KILL_WINDOW, KEEP_RUNNING]);
   assert.deepEqual(killedWindows(client), ['kill-window -t @7']);
 });
 
-test('an extension disposing the terminal kills the tmux window', async () => {
+test('Keep Running leaves the tmux window alive', async () => {
   const client = new FakeTmuxClient();
   const pty = await openTerminal(client);
+  dialog.answer = KEEP_RUNNING;
+
+  pty.close();
+  pty.noteTerminalExitReason(TerminalExitReason.User);
+  await settle();
+
+  assert.equal(dialog.asked.length, 1);
+  assert.deepEqual(killedWindows(client), []);
+});
+
+test('Cancel or Esc leaves the tmux window alive', async () => {
+  const client = new FakeTmuxClient();
+  const pty = await openTerminal(client);
+  dialog.answer = undefined;
+
+  pty.close();
+  pty.noteTerminalExitReason(TerminalExitReason.User);
+  await settle();
+
+  assert.equal(dialog.asked.length, 1);
+  assert.deepEqual(killedWindows(client), []);
+});
+
+test('an extension disposing the terminal asks too', async () => {
+  const client = new FakeTmuxClient();
+  const pty = await openTerminal(client);
+  dialog.answer = KILL_WINDOW;
 
   pty.close();
   pty.noteTerminalExitReason(TerminalExitReason.Extension);
+  await settle();
 
+  assert.equal(dialog.asked.length, 1);
   assert.deepEqual(killedWindows(client), ['kill-window -t @7']);
+});
+
+test('a shutdown while the dialog is open does not kill', async () => {
+  const client = new FakeTmuxClient();
+  let deactivating = false;
+  const pty = await openTerminal(client, { isDeactivating: () => deactivating });
+  dialog.answer = KILL_WINDOW;
+
+  pty.close();
+  pty.noteTerminalExitReason(TerminalExitReason.User);
+  deactivating = true; // VS Code went away before the user answered
+  await settle();
+
+  assert.deepEqual(killedWindows(client), []);
 });
 
 test('window reload / workspace switch leaves the tmux window alive', async (t) => {
@@ -153,6 +221,8 @@ test('window reload / workspace switch leaves the tmux window alive', async (t) 
   pty.noteTerminalExitReason(TerminalExitReason.Shutdown);
   t.mock.timers.tick(60_000);
 
+  await settle();
+  assert.equal(dialog.asked.length, 0);
   assert.deepEqual(killedWindows(client), []);
 });
 
@@ -165,6 +235,8 @@ test('no exit reason at all leaves the tmux window alive', async (t) => {
   pty.close();
   t.mock.timers.tick(60_000);
 
+  await settle();
+  assert.equal(dialog.asked.length, 0);
   assert.deepEqual(killedWindows(client), []);
 });
 
@@ -177,6 +249,8 @@ test('an unknown exit reason leaves the tmux window alive', async (t) => {
   pty.noteTerminalExitReason(TerminalExitReason.Unknown);
   t.mock.timers.tick(60_000);
 
+  await settle();
+  assert.equal(dialog.asked.length, 0);
   assert.deepEqual(killedWindows(client), []);
 });
 
@@ -191,38 +265,48 @@ test('a window tmux already closed is not killed again', async (t) => {
   pty.noteTerminalExitReason(TerminalExitReason.Process);
   t.mock.timers.tick(60_000);
 
+  await settle();
+  assert.equal(dialog.asked.length, 0);
   assert.deepEqual(killedWindows(client), []);
 });
 
 test('the exit reason is honoured even when it arrives before close()', async () => {
   const client = new FakeTmuxClient();
   const pty = await openTerminal(client);
+  dialog.answer = KILL_WINDOW;
 
   pty.noteTerminalExitReason(TerminalExitReason.User);
   pty.close();
+  await settle();
 
   assert.deepEqual(killedWindows(client), ['kill-window -t @7']);
 });
 
-test('a deactivating extension never kills a window', async () => {
+test('a deactivating extension never asks and never kills a window', async () => {
   const client = new FakeTmuxClient();
   const pty = await openTerminal(client, { isDeactivating: () => true });
+  dialog.answer = KILL_WINDOW;
 
   pty.close();
   pty.noteTerminalExitReason(TerminalExitReason.User);
+  await settle();
 
+  assert.equal(dialog.asked.length, 0);
   assert.deepEqual(killedWindows(client), []);
 });
 
-test('the window is killed at most once', async (t) => {
+test('the user is asked once and the window is killed at most once', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const client = new FakeTmuxClient();
   const pty = await openTerminal(client);
+  dialog.answer = KILL_WINDOW;
 
   pty.close();
   pty.noteTerminalExitReason(TerminalExitReason.User);
   pty.noteTerminalExitReason(TerminalExitReason.User);
   t.mock.timers.tick(60_000);
+  await settle();
 
+  assert.equal(dialog.asked.length, 1);
   assert.deepEqual(killedWindows(client), ['kill-window -t @7']);
 });

@@ -16,7 +16,8 @@ VS Code terminal breaks things:
 
 **tmux-integrated** solves all three.  tmux runs in the background as a session
 manager; VS Code owns the visual layer.  Each VS Code terminal tab corresponds
-to one tmux window.  Closing a tab closes its tmux window, but closing,
+to one tmux window.  Closing a tab asks whether to kill its tmux window or
+keep it running (reattach with **tmux: Attach to tmux Window**); closing,
 reloading, or switching the workspace of the VS Code window **leaves the
 session running** — when you come back its windows reappear as tabs with your
 processes still alive.
