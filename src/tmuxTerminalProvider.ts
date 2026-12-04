@@ -180,6 +180,7 @@ function describeTerminalExitReason(reason: vscode.TerminalExitReason | undefine
 const TITLE_VERIFY_DELAYS_MS = [750, 2500];
 
 export class TmuxTerminal implements vscode.Pseudoterminal {
+    private pendingColorOutput = '';
     private readonly writeEmitter = new vscode.EventEmitter<string>();
     private readonly closeEmitter = new vscode.EventEmitter<number | void>();
     private readonly nameEmitter = new vscode.EventEmitter<string>();
@@ -484,6 +485,7 @@ export class TmuxTerminal implements vscode.Pseudoterminal {
                 }
             };
             this.client.on('output', this.outputListener);
+            this.refreshTerminalColors();
 
             // When the tmux window disappears (e.g. the shell exited
             // or `tmux kill-window`), close the VS Code terminal tab.
@@ -665,9 +667,28 @@ export class TmuxTerminal implements vscode.Pseudoterminal {
         //   CSI <private?> <params> R   → CPR response
         //   CSI <private?> <params> n   → DSR response
         //   CSI <private?> <params> c   → DA response
-        const filtered = data.replace(/\x1b\[[?>=<]?[\d;]*[Rnc]/g, '');
+        let filtered = data;
+        if (this.client.versionAtLeast(3, 5)) {
+            // A control client must report renderer colours to tmux, which
+            // answers application queries itself. Typing these replies into
+            // the pane leaves tmux's cached colours stale and can echo garbage.
+            filtered = filtered.replace(/\x1b\]1[01];rgb:[^\x07\x1b]*(?:\x07|\x1b\\)/g, (reply) => {
+                void this.client.sendCommand(
+                    `refresh-client -r ${shellescape(`${this.paneId}:${reply}`)}`,
+                ).catch((err) => this.log(`colour report warning: ${err}`));
+                return '';
+            });
+        }
+        filtered = filtered.replace(/\x1b\[[?>=<]?[\d;]*[Rnc]/g, '');
         if (filtered.length === 0) { return; }
         this.sendKeysInput(filtered);
+    }
+
+    /** Seed tmux's pane colours from the renderer, including after a theme change. */
+    refreshTerminalColors(): void {
+        if (this.paneId && this.client.versionAtLeast(3, 5)) {
+            this.writeEmitter.fire('\x1b]10;?\x1b\\\x1b]11;?\x1b\\');
+        }
     }
 
     setDimensions(dimensions: vscode.TerminalDimensions): void {
@@ -954,6 +975,23 @@ export class TmuxTerminal implements vscode.Pseudoterminal {
      *   3. Ensure bare LF is preceded by CR (xterm.js requirement).
      */
     private normalizeTerminalOutput(data: string): string {
+        data = this.pendingColorOutput + data;
+        this.pendingColorOutput = '';
+        // %output can split an OSC at any byte. Keep a colour sequence whole
+        // so a fragmented reply cannot escape the filter and change the theme.
+        let partialStart = data.endsWith('\x1b') ? data.length - 1 : data.length;
+        const oscStart = data.lastIndexOf('\x1b]');
+        if (oscStart !== -1) {
+            const tail = data.slice(oscStart);
+            const prefixes = ['\x1b]10;', '\x1b]11;'];
+            if (prefixes.some((prefix) => prefix.startsWith(tail) || tail.startsWith(prefix))
+                && !/\x07|\x1b\\/.test(tail) && tail.length <= 4096) {
+                partialStart = oscStart;
+            }
+        }
+        this.pendingColorOutput = data.slice(partialStart);
+        data = data.slice(0, partialStart);
+
         // Strip \ek<text>\e\\ — screen/tmux hardstatus title sequence.
         data = data.replace(/\x1bk[^\x1b]*\x1b\\/g, '');
 
@@ -972,7 +1010,10 @@ export class TmuxTerminal implements vscode.Pseudoterminal {
         //   OSC 10 ; rgb:…  ST  — foreground color
         //   OSC 11 ; rgb:…  ST  — background color
         // ST is either BEL (\x07) or ESC \ (\x1b\\).
-        data = data.replace(/\x1b\]1[01];[^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+        // Preserve queries ("?") and deliberate colour changes. Only RGB
+        // replies are unwanted on the output side.
+        data = data.replace(/\x1b\]1[01];rgb:[^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+        if (data.length === 0) { return ''; }
 
         // Ensure bare LF is preceded by CR (xterm.js requirement).
         // Use a single regex pass
@@ -1080,6 +1121,7 @@ export class TmuxTerminal implements vscode.Pseudoterminal {
         }
 
         this.lastCharWasCR = false;
+        this.pendingColorOutput = '';
         this.tabWindowIndex = undefined;
         this.titleSync = new TabTitleSync();
         this.titleSync.noteKnownTitle(this.getInitialTabName());

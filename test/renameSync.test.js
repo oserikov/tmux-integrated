@@ -51,6 +51,7 @@ Module._load = originalLoad;
  * current-name checks behave like the real thing.
  */
 class FakeTmuxClient extends events.EventEmitter {
+  versionAtLeast() { return false; }
   constructor({ name = 'zsh' } = {}) {
     super();
     this.commands = [];

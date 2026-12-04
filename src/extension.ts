@@ -266,6 +266,11 @@ function registerTerminalRenameSync(context: vscode.ExtensionContext): void {
         vscode.window.onDidChangeActiveTerminal((terminal) => {
             void syncActiveTerminalToTmuxWindow(terminal);
         }),
+        vscode.window.onDidChangeActiveColorTheme(() => {
+            for (const pty of new Set(terminalPtyByTerminal.values())) {
+                pty.refreshTerminalColors();
+            }
+        }),
     );
 }
 

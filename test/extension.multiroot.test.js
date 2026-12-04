@@ -90,6 +90,7 @@ test('uses the selected workspace folder as a new tmux terminal cwd', async () =
       onDidOpenTerminal: () => new Disposable(),
       onDidCloseTerminal: () => new Disposable(),
       onDidChangeActiveTerminal: () => new Disposable(),
+      onDidChangeActiveColorTheme: () => new Disposable(),
     },
     commands: { registerCommand: () => new Disposable() },
   };

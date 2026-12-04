@@ -66,6 +66,7 @@ const { TmuxTerminal, KILL_WINDOW, KEEP_RUNNING } = require('../out/tmuxTerminal
 Module._load = originalLoad;
 
 class FakeTmuxClient extends events.EventEmitter {
+  versionAtLeast() { return false; }
   constructor() {
     super();
     this.commands = [];
