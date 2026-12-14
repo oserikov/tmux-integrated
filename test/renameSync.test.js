@@ -104,6 +104,8 @@ class FakeTmuxClient extends events.EventEmitter {
 
   async resizeWindowForClient() {}
 
+  async clearWindowSize() {}
+
   async capturePane() {
     return '';
   }

@@ -494,22 +494,34 @@ export class TmuxControlClient extends EventEmitter {
     /**
      * Resize the tmux client to match the VS Code terminal dimensions.
      *
-     * Uses only `refresh-client -C` (available since tmux 2.1) to set the
-     * control-mode client size.  The underlying control-channel PTY is kept
-     * at its initial large size (220 cols) so that tmux protocol lines
-     * (which can be very long for complex zsh prompts) are never affected
-     * by PTY output processing.
-     *
-     * iTerm2 similarly relies on `refresh-client -C` for sizing without
-     * resizing the control channel PTY to match each pane.
+     * `refresh-client -C cols,rows` (tmux 2.1+) sets the control client's
+     * own size, which tmux uses for windows without a size of their own.
+     * With a window id on tmux 3.2+, `refresh-client -C @id:WxH` also gives
+     * that window its own size, so tabs of different sizes no longer share
+     * the size of whichever tab was resized last; iTerm2 does the same.
+     * The control-channel PTY itself stays at its initial large size (220
+     * cols) so long protocol lines are never affected by PTY processing.
      */
-    async resizeWindowForClient(cols: number, rows: number): Promise<void> {
-        // refresh-client -C sets the control-mode client size.  Available
-        // since tmux 2.1; tolerates errors on truly ancient builds.
+    async resizeWindowForClient(cols: number, rows: number, windowId?: string): Promise<void> {
         await this.sendCommand(
             `refresh-client -C ${cols},${rows}`,
             CommandFlags.TolerateErrors,
         );
+        if (windowId && this.versionAtLeast(3, 2)) {
+            await this.sendCommand(
+                `refresh-client -C ${windowId}:${cols}x${rows}`,
+                CommandFlags.TolerateErrors,
+            );
+        }
+    }
+
+    /**
+     * Drop the per-window size set by resizeWindowForClient once no tab shows
+     * the window, so it stops capping the window for other clients.
+     */
+    async clearWindowSize(windowId: string): Promise<void> {
+        if (!this.versionAtLeast(3, 2)) { return; }
+        await this.sendCommand(`refresh-client -C ${windowId}:`, CommandFlags.TolerateErrors);
     }
 
     async killWindow(windowId: string): Promise<void> {

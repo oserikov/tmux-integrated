@@ -622,6 +622,7 @@ export class TmuxTerminal implements vscode.Pseudoterminal {
                 await this.client.resizeWindowForClient(
                     initialDimensions.columns,
                     initialDimensions.rows,
+                    this.windowId,
                 ).catch((err) => this.log(`resize warning (non-fatal): ${err}`));
             }
 
@@ -702,7 +703,7 @@ export class TmuxTerminal implements vscode.Pseudoterminal {
                 this.resizeTimer = null;
                 this.log(`setDimensions: ${dimensions.columns}x${dimensions.rows} for window ${this.windowId}`);
                 this.client
-                    .resizeWindowForClient(dimensions.columns, dimensions.rows)
+                    .resizeWindowForClient(dimensions.columns, dimensions.rows, this.windowId ?? undefined)
                     .catch((err) => this.log(`resize error: ${err}`));
             }, 100);
         }
@@ -719,6 +720,9 @@ export class TmuxTerminal implements vscode.Pseudoterminal {
             return;
         }
 
+        if (this.client.isConnected()) {
+            void this.client.clearWindowSize(windowId).catch(() => {});
+        }
         this.pendingCloseWindowId = windowId;
         this.log(`close(): tab for window ${windowId} closed, exit reason ${this.exitReasonReported ? describeTerminalExitReason(this.exitReason) : 'pending'}`);
 

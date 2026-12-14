@@ -36,6 +36,7 @@ class Client extends events.EventEmitter {
   async newWindow() { return { windowId: '@7', paneId: '%9', windowIndex: 5, name: 'tmux:5' }; }
   async getWindowName() { return 'tmux:5'; }
   removePaneDecoder() {}
+  async clearWindowSize() {}
 }
 
 async function terminal(modern = true) {
